@@ -118,6 +118,22 @@ def unsummarised(messages):
 UNLINKED = "history not recorded"
 
 
+PI_OBSERVATION = "/pi-history/observation"
+
+
+def history_prefix_lengths(request, messages):
+    if request.get("pi_history"):
+        # Imported rows have a complete, linear evidence prefix. Link through
+        # the immediately preceding assistant and leave older feedback to the
+        # timeline reader. Rehashing every possible prefix of a long archive
+        # is quadratic in the length of a single request under the write lock.
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].get("role") == "assistant":
+                return (index + 1,)
+        return ()
+    return range(len(messages), 0, -1)
+
+
 def extract(exchanges, public_model=None, *, prefixes=None, steps=None, unlinked=False):
     """Reconstruct roots chronologically; all branches inherit the original split.
 
@@ -135,8 +151,9 @@ def extract(exchanges, public_model=None, *, prefixes=None, steps=None, unlinked
     steps = {} if steps is None else steps
     for row in exchanges:
         req, resp = row["request"], row["response"]
+        observation = row["path"] == PI_OBSERVATION
         if (
-            row["path"] != "/v1/chat/completions"
+            row["path"] not in {"/v1/chat/completions", PI_OBSERVATION}
             or not row["complete"]
             or row["status"] != 200
         ):
@@ -150,14 +167,16 @@ def extract(exchanges, public_model=None, *, prefixes=None, steps=None, unlinked
         # step, and not what followed the last answer.
         if kind_of(req) == "client":
             continue
-        choices = resp.get("choices", [])
-        if len(choices) != 1 or not isinstance(choices[0].get("message"), dict):
-            continue
-        action = choices[0]["message"]
-        if action.get("role") != "assistant":
-            continue
+        action = None
+        if not observation:
+            choices = resp.get("choices", [])
+            if len(choices) != 1 or not isinstance(choices[0].get("message"), dict):
+                continue
+            action = choices[0]["message"]
+            if action.get("role") != "assistant":
+                continue
         root, ancestors, linked = None, [], []
-        for length in range(len(messages), 0, -1):
+        for length in history_prefix_lengths(req, messages):
             key = next((k for k in prefix_keys(messages[:length]) if k in prefixes), None)
             if key:
                 parent_id, root = prefixes[key]
@@ -193,6 +212,8 @@ def extract(exchanges, public_model=None, *, prefixes=None, steps=None, unlinked
             if len(after) > len(steps[parent_id].hindsight):
                 steps[parent_id].hindsight = after
                 steps[parent_id].observed_id = row["id"]
+        if observation:
+            continue  # a saved reply or tool result without a following model turn
         sid = digest(
             {
                 "root": root,
@@ -217,9 +238,11 @@ def extract(exchanges, public_model=None, *, prefixes=None, steps=None, unlinked
                 steps[sid].retired_reason = UNLINKED
         prefixes[digest(messages + [action])] = (sid, root)
     for step in steps.values():
-        for index, message in enumerate(step.context):
+        for index in range(len(step.context) - 1, -1, -1):
+            message = step.context[index]
             if message.get("role") == "user" and user_signal(message) is None:
                 step.task = digest(step.context[: index + 1])
+                break
         # One session is cut at each new instruction. That part, not the whole
         # session, is what is counted, cleaned and set aside for tests: people
         # work in one session all day, and it would never yield a third one.

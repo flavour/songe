@@ -15,7 +15,7 @@ correction arrives later in the same session as the work it corrects.
 import json
 
 from .. import parts
-from ..steps import CONTINUED
+from ..steps import CONTINUED, PI_OBSERVATION
 
 # opencode before 1.19, and 1.19.
 TITLE = ("You name conversations", "You are a title generator")
@@ -68,6 +68,8 @@ def text(content):
 
 def kind_of(request):
     messages = request.get("messages") or []
+    if (request.get("pi_history") or {}).get("anchor"):
+        return "observation"
     if messages and text(messages[0].get("content")).startswith(TITLE):
         return "title"
     last = messages[-1] if messages else {}
@@ -133,8 +135,8 @@ def build(rows):
                 items.append({"kind": "harness", "content": body})
             elif m.get("role") == "user":
                 items.append({"kind": "user", "content": body})
-        if kind == "compaction":
-            continue  # its response is a summary, not an agent action
+        if kind in {"compaction", "observation"}:
+            continue  # neither has an agent action
         message = response_message(response)
         step = sum(1 for i in items if i["kind"] == "action") + 1
         if message is None:
@@ -252,6 +254,16 @@ def _linked(db):
     # Title-only roots carry no agent work, nor do a client's own requests.
     for root in [r for r, ids in found.items() if all(kind_of(request(i)[0]) in ("title", "client") for i in ids)]:
         del found[root]
+    # Terminal feedback has no assistant response or step of its own.
+    # Attach it by the saved prefix of the assistant turn it follows.
+    for row in db.execute(
+        "SELECT e.id,p.root FROM exchanges e JOIN prefixes p "
+        "ON p.hash=json_extract(e.request,'$.pi_history.anchor') "
+        "WHERE e.path=?", (PI_OBSERVATION,),
+    ):
+        if row[1] in found:
+            found[row[1]].add(row[0])
+
     # Compactions: the request still carries the old history, so its longest
     # known prefix names the session it compacts; its response is the summary.
     compactions = []

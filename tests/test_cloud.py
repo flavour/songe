@@ -12,6 +12,7 @@ import pytest
 from songe import cloud
 from songe.cloud import client, keys, ledger
 from songe.cloud.redact import MARK, redact, redact_value
+from songe.wording import CLOUD_DISCLAIMER_VERSION
 
 KEY = "sk-or-v1-" + "0123456789abcdef0123456789abcdef"
 
@@ -386,7 +387,7 @@ def test_a_new_disclaimer_must_be_accepted_again(store, provider, monkeypatch):
     from songe import wording
 
     turn_on(store)
-    monkeypatch.setattr(wording, "CLOUD_DISCLAIMER_VERSION", 2)
+    monkeypatch.setattr(wording, "CLOUD_DISCLAIMER_VERSION", CLOUD_DISCLAIMER_VERSION + 1)
     state = cloud.available(store)
     assert not state and "accept it again" in state.reason
 
@@ -555,7 +556,7 @@ async def test_api_turns_on_only_after_disclaimer_and_probe(api, store, provider
         )
         assert refused.status_code == 400 and "Accept" in refused.json()["error"]
         details = (await api.get("/api/cloud")).json()
-        assert details["disclaimer"]["version"] == 1
+        assert details["disclaimer"]["version"] == CLOUD_DISCLAIMER_VERSION
         assert any("home folder" in line for line in details["disclaimer"]["lines"])
         assert details["models"][0]["id"] == details["recommended"]
         on = await api.patch("/api/settings", json={"cloud": {
@@ -578,7 +579,8 @@ async def test_api_probe_failure_is_a_plain_400(api, store, monkeypatch):
     monkeypatch.setattr(client, "TRANSPORT", httpx.MockTransport(Provider(reply="maybe")))
     async with api:
         response = await api.patch("/api/settings", json={"cloud": {
-            "accept_disclaimer": 1, "enabled": True, "model": "anthropic/claude-sonnet-5.5", "api_key": KEY,
+            "accept_disclaimer": CLOUD_DISCLAIMER_VERSION, "enabled": True,
+            "model": "anthropic/claude-sonnet-5.5", "api_key": KEY,
         }})
     assert response.status_code == 400
     assert response.json()["error"] == "Not turned on · replies couldn't be read as a verdict"
@@ -691,11 +693,64 @@ def test_songe_status_shows_cloud_learning_when_on(installed, provider, monkeypa
     assert "Cloud learning" not in capsys.readouterr().out
 
 
-def test_cli_cloud_needs_an_installation(tmp_path, capsys):
+def test_cli_cloud_status_does_not_require_init(tmp_path, capsys):
     from songe.cli import main
 
-    assert main(["--data-dir", str(tmp_path / "none"), "cloud"]) == 1
-    assert not (tmp_path / "none").exists()
+    assert main(["--data-dir", str(tmp_path), "cloud"]) == 0
+    assert "off" in capsys.readouterr().out
+    assert not (tmp_path / "config.toml").exists()
+
+
+def test_cloud_quick_dream_reads_import_without_a_local_model(tmp_path, capsys, monkeypatch):
+    from songe.cli import main
+    from songe.log import Store
+    from tests.test_pi_history import entry, write_session
+
+    provider = Provider()
+
+    def answer(request):
+        if request.url.path.endswith("/chat/completions"):
+            text = json.loads(request.content)["messages"][0]["content"]
+            if "\nJSON schema:\n" in text:
+                required = json.loads(text.rsplit("\nJSON schema:\n", 1)[-1])["required"]
+                replies = {
+                    "kind": {"kind": "about_me"},
+                    "parts": {"parts": []},
+                    "standing": {"standing": "no", "kind": "task", "wish": ""},
+                    "signals": {"signals": []},
+                }
+                provider.reply = json.dumps(replies[required[0]])
+        return provider(request)
+
+    monkeypatch.setattr(client, "TRANSPORT", httpx.MockTransport(answer))
+    monkeypatch.setenv(keys.ENV, KEY)
+    root = tmp_path / "songe"
+    path = write_session(tmp_path / "session.jsonl", [
+        entry("u1", None, "user", "Always use plain text. I prefer dark colors."),
+        entry("a1", "u1", "assistant", "Okay."),
+        entry("u2", "a1", "user", f"Please explain this API key: {KEY}"),
+    ])
+
+    def cli(*args):
+        return main(["--data-dir", str(root), *args])
+
+    assert cli("cloud", "on", "--accept-disclaimer") == 0
+    assert cli("import-pi", "--apply", str(path)) == 0
+    capsys.readouterr()
+    assert cli("cloud", "dream", "--limit", "1") == 0
+    assert "1 sessions read" in capsys.readouterr().out
+    assert cli("cloud", "lessons") == 0
+    assert "I prefer dark colors." in capsys.readouterr().out
+    calls = ledger.calls(Store(root))
+    assert any(call["purpose"].startswith("quick:") for call in calls)
+    assert all(KEY not in r.content.decode() for r in provider.chats)
+    assert not (root / "config.toml").exists()
+    chats = len(provider.chats)
+    assert cli("cloud", "dream") == 0
+    assert len(provider.chats) == chats
+    assert cli("cloud", "off") == 0
+    assert cli("cloud", "dream") == 1
+    assert len(provider.chats) == chats
 
 
 def test_agent_traffic_still_only_goes_local(config):

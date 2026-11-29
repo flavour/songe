@@ -1,4 +1,4 @@
-"""`songe cloud on | off | status | test`.
+"""`songe cloud on | off | status | test | dream | lessons`.
 
 `on` asks, in order: accept what is sent, the provider, the model, the key
 (typed without echo, or SONGE_CLOUD_API_KEY) and the nightly budget; then
@@ -213,6 +213,34 @@ def main(args, store):
     action = args.action or "status"
     if action == "on":
         return turn_on(args, store)
+    if any(value is not None for value in (args.provider, args.base_url, args.model, args.budget)):
+        raise ValueError(f"Use {NAME} cloud on to configure a provider")
+    if action == "dream":
+        from . import Unavailable, dream
+
+        limit = 5 if args.limit is None else args.limit
+        if limit < 1:
+            raise ValueError("--limit must be positive")
+        try:
+            report = dream.run(store, limit=limit)
+        except Unavailable as exc:
+            error(exc, f"check  {NAME} cloud status")
+            return 1
+        result(f"Cloud Quick Dream · {report['read']} sessions read · {report['lessons']} prompt lessons")
+        facts([
+            ("Unread", f"{report['remaining']} · including {report['failed']} unreadable this run"),
+            ("Review", f"{NAME} cloud lessons · not applied to any model"),
+        ])
+        return 0
+    if action == "lessons":
+        from .dream import lessons
+
+        text = lessons(store)
+        if text:
+            print(text)
+        else:
+            result("No cloud Quick Dream lessons yet")
+        return 0
     if action == "off":
         update(store, {"enabled": False})
         if args.forget_key:

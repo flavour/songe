@@ -109,11 +109,13 @@ def parser():
     ):
         commands.add_parser(name, help=text)
     cloud = commands.add_parser(
-        "cloud", help="Learn with a cloud model (optional) · on|off|status|test"
+        "cloud", help="Learn with a cloud model (optional) · on|off|status|test|dream|lessons"
     )
     cloud.add_argument(
-        "action", nargs="?", default="status", choices=("on", "off", "status", "test")
+        "action", nargs="?", default="status",
+        choices=("on", "off", "status", "test", "dream", "lessons"),
     )
+    cloud.add_argument("--limit", type=int, help="Maximum sessions in a cloud Quick Dream (default: 5)")
     cloud.add_argument("--provider", choices=("openrouter", "custom"))
     cloud.add_argument("--base-url", help="Custom OpenAI-compatible endpoint")
     cloud.add_argument("--model", help="Model id at the provider")
@@ -129,6 +131,18 @@ def parser():
     sleep = commands.add_parser("sleep", help="Learn now instead of waiting")
     sleep.add_argument("--now", action="store_true")
     sleep.add_argument("--dry-run", action="store_true")
+    history = commands.add_parser("import-pi", help="Preview or import saved Pi sessions")
+    history.add_argument(
+        "paths", type=Path, nargs="*",
+        help="JSONL files or directories (default: Pi's sessions directory)",
+    )
+    history.add_argument("--source", default="pi", help="Label for the source machine or archive")
+    history.add_argument(
+        "--limit", type=int, metavar="SESSIONS", help="Scan at most this many valid session files",
+    )
+    history.add_argument(
+        "--apply", action="store_true", help="Save locally as evidence; default is read-only",
+    )
     forget = commands.add_parser(
         "forget", help="Delete recorded conversations (learned versions stay)"
     )
@@ -978,6 +992,37 @@ def main(argv=None):
     args = parser().parse_args(argv)
     root = args.data_dir.expanduser().resolve()
     try:
+        if args.command == "import-pi":
+            from .pi_history import scan
+            from .storage import foreign_entries
+
+            if args.limit is not None and args.limit < 1:
+                raise ValueError("--limit must be positive")
+            if args.apply and not (root / "config.toml").exists() and foreign_entries(root):
+                raise ValueError(f"Data directory has other files · {root}")
+            counts = scan(
+                args.paths, args.source, Store(root) if args.apply else None, limit=args.limit,
+            )
+            result("Pi sessions imported" if args.apply else "Pi import preview · nothing written")
+            verb = "saved" if args.apply else "eligible"
+            details = [
+                ("Sessions", f"{counts['sessions']} valid of {counts['files']} files · {counts['skipped']} skipped"),
+                ("Evidence", f"{counts['recordings']} {verb} records · {counts['duplicates']} duplicates skipped"),
+                ("History", f"{counts['turns']} assistant turns · {counts['feedback']} terminal feedback records"),
+                ("Context", f"{counts['without_tools']} turns without tool schemas · "
+                 f"{counts['edits']} context edits · {counts['compactions']} compactions"),
+            ]
+            if args.apply:
+                details.append(("Data", str(root)))
+            facts(details)
+            return 0
+        if args.command == "cloud":
+            from .cloud.command import main as cloud_main
+            from .storage import foreign_entries
+
+            if not (root / "config.toml").exists() and foreign_entries(root):
+                raise ValueError(f"Data directory has other files · {root}")
+            return cloud_main(args, Store(root))
         if args.command == "status" and args.training is not None:
             print_training_status(root, args.training)
             return 0
@@ -1127,12 +1172,6 @@ def main(argv=None):
                     if waiting
                     else f"Learning requested · {NAME} status"
                 )
-        elif command == "cloud":
-            if not (root / "config.toml").exists():
-                raise ValueError(f"Uninitialized · {NAME} init")
-            from .cloud.command import main as cloud_main
-
-            return cloud_main(args, Store(private_dir(root)))
         elif command == "forget":
             if confirm("Delete experience and examples?", args.yes):
                 local.control("forget", confirm=True)

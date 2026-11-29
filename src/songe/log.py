@@ -141,6 +141,10 @@ CREATE TABLE IF NOT EXISTS nights (
  phase TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, record TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS pool (step_id TEXT PRIMARY KEY, score REAL NOT NULL, step TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS exchanges_created ON exchanges(created);
+CREATE UNIQUE INDEX IF NOT EXISTS pi_history_binding ON exchanges(binding)
+ WHERE substr(binding,1,11)='pi-history:';
+CREATE INDEX IF NOT EXISTS pi_history_observation ON exchanges(path)
+ WHERE path='/pi-history/observation';
 """
 
 
@@ -477,6 +481,8 @@ class Store:
         complete=True,
         binding="",
         started=None,
+        *,
+        historical_at=None,
     ):
         # Giving space back (recordings.compact) can hold the write lock
         # longer than one connection timeout; a recording waits for it (in
@@ -484,18 +490,25 @@ class Store:
         # being lost.
         for attempt in range(RECORD_ATTEMPTS):
             try:
-                return self._record(path, request, response, status, complete, binding, started)
+                return self._record(
+                    path, request, response, status, complete, binding, started, historical_at,
+                )
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc) or attempt == RECORD_ATTEMPTS - 1:
                     raise
 
-    def _record(self, path, request, response, status, complete, binding, started):
+    def _record(self, path, request, response, status, complete, binding, started, historical_at):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             cutoff = db.execute(
                 "SELECT value FROM state WHERE key='forgotten_at'"
             ).fetchone()
             if started is not None and cutoff and started < json.loads(cutoff[0]):
+                return None
+            if historical_at is not None and db.execute(
+                "SELECT 1 FROM exchanges WHERE substr(binding,1,11)='pi-history:' AND binding=?",
+                (binding,),
+            ).fetchone():
                 return None
             # Hashing and sharing happen here, in the recording thread, never
             # on the request path.
@@ -511,7 +524,9 @@ class Store:
                 "INSERT INTO exchanges(id,created,path,request,response,status,complete,binding,recorded_at,refs) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     max(last, json.loads(high[0]) if high else 0) + 1,
-                    started if started is not None else time.time(),
+                    historical_at if historical_at is not None else (
+                        started if started is not None else time.time()
+                    ),
                     path,
                     skeleton,
                     json.dumps(response),
@@ -522,6 +537,8 @@ class Store:
                     refs,
                 ),
             )
+            if historical_at is not None:
+                return cur.lastrowid  # imports are not live request events
             messages = request.get("messages") if isinstance(request, dict) else None
             db.execute(
                 "INSERT INTO events(created,model_id,stage,text) VALUES (?,?,?,?)",
@@ -1119,7 +1136,14 @@ class Store:
         encoded) is passed over for good, so the ones after it go on.
         """
         from .reading.timeline import kind_of
-        from .steps import Step, digest, extract, prefix_keys, unsummarised
+        from .steps import (
+            Step,
+            digest,
+            extract,
+            history_prefix_lengths,
+            prefix_keys,
+            unsummarised,
+        )
 
         changed = 0
         with self.connect() as db:
@@ -1159,7 +1183,7 @@ class Store:
                     )
                     prefixes, parents = {}, {}
                     bare = unsummarised(messages) or []
-                    for key in [k for n in range(1, len(messages) + 1) for k in prefix_keys(messages[:n])] + [
+                    for key in [k for n in history_prefix_lengths(row["request"], messages) for k in prefix_keys(messages[:n])] + [
                         k for n in range(1, len(bare) + 1) for k in prefix_keys(bare[:n])
                     ]:
                         link = db.execute(
@@ -1555,7 +1579,8 @@ class Store:
     def traffic_times(self, limit=512):
         with self.connect() as db:
             rows = db.execute(
-                "SELECT created FROM exchanges ORDER BY id DESC LIMIT ?", (limit,)
+                "SELECT created FROM exchanges WHERE substr(binding,1,11)!='pi-history:' "
+                "ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
         return sorted(r[0] for r in rows)
 
@@ -1593,8 +1618,8 @@ class Store:
                     "SELECT created,binding,response FROM exchanges WHERE id=?",
                     (step["source_id"],),
                 ).fetchone()
-                if source is None:
-                    continue
+                if source is None or source["binding"].startswith("pi-history:"):
+                    continue  # historical actions are not this installation's performance
                 failed = step.get("signal") in errors or any(
                     tool_outcome(m) in errors
                     for m in step["hindsight"]

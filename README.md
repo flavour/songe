@@ -46,9 +46,10 @@ without one, Songe proxies and records only.
   own conversations; one click goes back to any earlier version.
 - **Stays out of the way.** Runs only when your agent is quiet, memory is free
   and the battery is fine, and stops the moment you are back.
-- **Private.** No account, no telemetry, no cloud unless you opt in: `songe
-  cloud on` lets the nightly Dream ask a cloud model you choose, with secrets
-  redacted and a nightly budget. Songe never runs your tools.
+- **Private by default.** No account, no telemetry, and no cloud calls unless
+  you opt in. `songe cloud dream` can read selected conversation history with
+  a cloud model you configure, with secret redaction and budget checks when
+  pricing is available. Songe never runs your tools.
 
 ## 📥 Install
 
@@ -200,12 +201,66 @@ once, and trains on what fits. See [DESIGN.md](DESIGN.md).
 | `songe models MODEL on\|off` | auto-dream for one model |
 | `songe models MODEL download` | for a GGUF Songe cannot train: download the original weights it names from Hugging Face and train from them (says what, how big and where, then asks; `--yes` skips the question) |
 | `songe sleep` | start a Deep Dream now |
+| `songe import-pi [PATH ...]` | preview saved Pi sessions; add `--apply` to make them available to Dreams |
 | `songe undo MODEL` | go back one version |
 | `songe pause` / `songe resume` | stop and restart learning |
-| `songe cloud on\|off\|status\|test` | optional: let Dreams ask a cloud model you choose |
+| `songe cloud on\|off\|status\|test` | configure the optional cloud reader and review what it sends |
+| `songe cloud dream` / `songe cloud lessons` | read recorded sessions with a cloud model and review prompt lessons, without a local model server |
 | `songe doctor` | check the setup |
 | `songe forget` | delete recorded conversations (learned versions stay) |
 | `songe uninstall` | stop the service and restore your agent settings |
+
+### Import saved Pi sessions
+
+```sh
+songe import-pi --limit 10                       # preview the local Pi archive
+songe import-pi --source workstation --apply /path/to/chosen-session.jsonl
+songe import-pi --source laptop /path/to/copied/sessions  # preview a second machine
+```
+
+Use one `--source` label per archive and add `--apply` to save it. Paths can be
+individual Pi JSONL files or directories scanned recursively. With no paths,
+Songe looks under `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_DIR/sessions`).
+You can run it again without duplicating unchanged entries in copies or in
+shared fork history. Preview reports counts, not transcript text, and does not
+read the Songe database or contact a model.
+
+The importer reads the latest saved branch of each file and applies its final
+context edits. It imports text and tool calls/results, not images, reasoning,
+private system prompt text, or compaction summaries. It uses saved tool schemas
+when available. This is conversation evidence, **not** an exact replay of model
+requests or a dataset of answers to imitate. Import curated copies after Songe
+is set up if you want a learner configured for new conversations to see them.
+A later edit to an archive does not erase copies already imported into Songe.
+
+**Apply writes conversation content to the local Songe database.** It does not
+run the recorded tools, train a model, or upload anything. Review the originals
+for sensitive content before applying; the preview is not a secret scan. If
+Dreams are enabled, the next reading pass can pick up the added evidence. A
+reader uses selected parts of the history to find preferences, corrections,
+and outcomes. Quick Dream turns eligible preferences into instructions; Deep
+Dream generates practice from the lessons and fine-tunes an adapter on that
+practice, not on the raw archive. The usual cloud setting still applies to
+subsequent Dreams. Start with a small selection before importing a large archive.
+
+### Run a cloud Quick Dream without `songe init`
+
+```sh
+songe cloud on --provider custom --base-url https://provider.example/v1 --model MODEL_ID
+songe import-pi --apply /path/to/chosen-session.jsonl
+songe cloud dream --limit 5
+songe cloud lessons
+```
+
+The `on` command asks for consent, an API key, and a budget, then checks the
+provider using synthetic examples. `cloud dream` reads the newest unread
+sessions and saves prompt lessons separately from any local learner. It does
+not run a service, modify your agent config, train adapters, or apply lessons to
+an inference endpoint. It sends selected conversation text, including code and
+tool results, to the provider; secret redaction is not a substitute for choosing
+which sessions to share. Use the same `--data-dir` before each command if you
+want a separate archive for this workflow. Custom providers with unknown
+pricing may not support enforcement of the dollar budget.
 
 <details>
 <summary>What it changes on your machine</summary>

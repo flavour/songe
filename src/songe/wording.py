@@ -919,7 +919,7 @@ def flow_line(stage, text):
 
 # Learn with a cloud model (songe.cloud). Raise the version when the
 # substance changes: everyone who turned it on accepts the new text again.
-CLOUD_DISCLAIMER_VERSION = 1
+CLOUD_DISCLAIMER_VERSION = 2
 CLOUD_DISCLAIMER_TITLE = "Learn with a cloud model"
 
 
@@ -932,16 +932,16 @@ def cloud_disclaimer(terms_url=""):
     )
     return [
         "This is optional and off unless you turn it on.",
-        "Your agent keeps running on your own model; only the nightly Dream uses the"
-        " cloud model.",
-        "During a Dream, Songe sends the moments it learns from to the provider you"
-        " choose: the conversation up to that moment, your feedback, and your agent's"
-        " answers. The cloud model explains what went wrong and checks whether the new"
-        " version does better.",
+        "A cloud Quick Dream does not need a local model and does not change what"
+        " your agent runs. It saves prompt lessons for you to review.",
+        "During a cloud Dream, Songe sends selected parts of your recorded or imported"
+        " conversations to the provider you choose: requests, feedback, assistant"
+        " answers and tool results. The cloud model helps identify what to learn.",
         "Before anything is sent, keys, tokens and passwords are removed and your home"
         " folder is shown as ~. Code and file contents in those moments are sent.",
-        "Spending stops at a nightly budget you set. Every call is listed in the"
-        " Dream's record.",
+        "Songe checks your nightly budget where pricing is known. If the provider"
+        " supplies neither prices nor usage costs, Songe cannot enforce a dollar cap."
+        " Calls are listed in cloud status.",
         terms + " Some providers restrict using their outputs to train other models;"
         " Songe trains your local model on what it learns. You decide whether that"
         " fits.",

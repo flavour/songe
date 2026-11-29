@@ -17,11 +17,11 @@ from .client import Stopped
 from .extract import read_session
 
 
-def pending(store, limit=None):
+def pending(store, limit=None, *, all_recordings=False):
     """[(session, exchange ids)] this learner has not read at their current
     revision, oldest first."""
     with store.connect() as db:
-        level, cutoff = store.learning_policy(db)
+        level, cutoff = ("all", None) if all_recordings else store.learning_policy(db)
         if level == "off":
             return []
         found = timeline.sessions(db, cutoff if level == "new" else None)
@@ -495,7 +495,7 @@ def load_session(store, ids):
 
 
 async def read(store, reader, *, limit=None, on_session=None, newest=False, seconds=None,
-               on_start=None):
+               on_start=None, all_recordings=False):
     """Read pending sessions until done or the user returns. Returns how many
     sessions were read.
 
@@ -504,7 +504,7 @@ async def read(store, reader, *, limit=None, on_session=None, newest=False, seco
     import time
 
     done, started, stopped = 0, time.monotonic(), False
-    found = await asyncio.to_thread(pending, store)
+    found = await asyncio.to_thread(pending, store, all_recordings=all_recordings)
     if newest:
         found = found[::-1]
     for session, ids in found[:limit] if limit else found:
